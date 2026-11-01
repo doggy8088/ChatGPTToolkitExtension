@@ -139,13 +139,22 @@ function withPatchedTimers<T>(run: () => T) {
   const originalSetTimeout = globalThis.setTimeout;
   const originalSetInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;
+  const win = globalThis.window as Window & typeof globalThis;
+  const originalWindowSetTimeout = win?.setTimeout;
+  const originalWindowClearTimeout = win?.clearTimeout;
 
-  globalThis.setTimeout = ((handler: TimerHandler, _timeout?: number, ...args: unknown[]) => {
+  const syncSetTimeout = ((handler: TimerHandler, _timeout?: number, ...args: unknown[]) => {
     if (typeof handler === 'function') {
       handler(...args);
     }
     return 0 as unknown as number;
   }) as typeof setTimeout;
+
+  globalThis.setTimeout = syncSetTimeout;
+  if (win) {
+    win.setTimeout = syncSetTimeout;
+    win.clearTimeout = (() => {}) as typeof clearTimeout;
+  }
 
   globalThis.setInterval = (() => 0) as any;
   globalThis.clearInterval = (() => {}) as typeof clearInterval;
@@ -156,6 +165,10 @@ function withPatchedTimers<T>(run: () => T) {
     globalThis.setTimeout = originalSetTimeout;
     globalThis.setInterval = originalSetInterval;
     globalThis.clearInterval = originalClearInterval;
+    if (win) {
+      win.setTimeout = originalWindowSetTimeout;
+      win.clearTimeout = originalWindowClearTimeout;
+    }
   }
 }
 
@@ -173,8 +186,11 @@ function loadDom(bodyHtml: string) {
 }
 
 async function flushAsyncWork() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve();
+  for (let round = 0; round < 2; round += 1) {
+    for (let index = 0; index < 5; index += 1) {
+      await Promise.resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 }
 
@@ -643,6 +659,188 @@ describe('gemini initial buttons', () => {
       expect(editor?.textContent).toBe('What is SwiftPM?');
       expect(clickCalls).toBe(1);
       expect(clearHashCalls).toBe(1);
+    } finally {
+      restoreChrome();
+    }
+  });
+
+  test('does not show follow-up buttons after submitting prompt before response text arrives', async () => {
+    loadDom(`
+      <chat-window>
+        <div class="conversation-container">
+          <user-query>gemini 3.8 flash tts 是否有一次可以生成的語音文字數的上限？</user-query>
+          <model-response>
+            <response-container>
+              <div class="presented-response-container">
+                <div class="avatar-gutter">
+                  <bard-avatar>
+                    <lottie-animation></lottie-animation>
+                  </bard-avatar>
+                </div>
+                <div class="response-container-content">
+                  <thinking-process>
+                    <div class="markdown">正在思考中...</div>
+                  </thinking-process>
+                  <message-content class="model-response-text">
+                    <div class="markdown"></div>
+                  </message-content>
+                </div>
+              </div>
+            </response-container>
+          </model-response>
+        </div>
+        <input-container>
+          <rich-textarea>
+            <div class="ql-editor" contenteditable="true" role="textbox"></div>
+          </rich-textarea>
+        </input-container>
+      </chat-window>
+    `);
+
+    const restoreChrome = installChromeStub([
+      {
+        enabled: true,
+        initial: false,
+        title: '繼續',
+        prompt: '請接續說明',
+      },
+    ]);
+
+    try {
+      withPatchedTimers(() => {
+        initGemini(createContentContext());
+      });
+      await flushAsyncWork();
+
+      expect(Boolean(document.getElementById('custom-gemini-followup-buttons'))).toBe(false);
+
+      const markdown = document.querySelector<HTMLElement>(
+        'model-response message-content .markdown'
+      );
+      withPatchedTimers(() => {
+        if (markdown) {
+          markdown.innerHTML = '<p>單次請求上限取決於模型的輸入與輸出 token 限制。</p>';
+        }
+      });
+      await flushAsyncWork();
+
+      const followUpBar = document.getElementById('custom-gemini-followup-buttons');
+      expect(Boolean(followUpBar)).toBe(true);
+      expect(followUpBar?.textContent).toContain('繼續');
+    } finally {
+      restoreChrome();
+    }
+  });
+
+  test('hides follow-up buttons while stop button is active and shows them when generation finishes', async () => {
+    loadDom(`
+      <chat-window>
+        <div class="conversation-container">
+          <user-query>測試問題</user-query>
+          <model-response>
+            <response-container>
+              <message-content class="model-response-text">
+                <div class="markdown"><p>串流中的部分回覆...</p></div>
+              </message-content>
+            </response-container>
+          </model-response>
+        </div>
+        <input-container>
+          <rich-textarea>
+            <div class="ql-editor" contenteditable="true" role="textbox"></div>
+          </rich-textarea>
+          <button type="button" class="send-button stop">
+            <div class="send-button-icon">
+              <mat-icon fonticon="send">send</mat-icon>
+            </div>
+            <div class="blue-circle stop-icon"></div>
+          </button>
+        </input-container>
+      </chat-window>
+    `);
+
+    const restoreChrome = installChromeStub([
+      {
+        enabled: true,
+        initial: false,
+        title: '總結',
+        prompt: '請總結上述內容',
+      },
+    ]);
+
+    try {
+      withPatchedTimers(() => {
+        initGemini(createContentContext());
+      });
+      await flushAsyncWork();
+
+      expect(Boolean(document.getElementById('custom-gemini-followup-buttons'))).toBe(false);
+
+      const sendButton = document.querySelector<HTMLButtonElement>('button.send-button');
+      withPatchedTimers(() => {
+        sendButton?.classList.remove('stop');
+        sendButton?.querySelector('.stop-icon')?.remove();
+      });
+      await flushAsyncWork();
+
+      const followUpBar = document.getElementById('custom-gemini-followup-buttons');
+      expect(Boolean(followUpBar)).toBe(true);
+      expect(followUpBar?.textContent).toContain('總結');
+    } finally {
+      restoreChrome();
+    }
+  });
+
+  test('removes previous turn follow-up buttons when a new user query is submitted', async () => {
+    loadDom(`
+      <chat-window>
+        <div class="conversation-container">
+          <user-query>第一題</user-query>
+          <model-response>
+            <response-container>
+              <message-content class="model-response-text">
+                <div class="markdown"><p>第一題的完整回答</p></div>
+              </message-content>
+            </response-container>
+          </model-response>
+        </div>
+        <input-container>
+          <rich-textarea>
+            <div class="ql-editor" contenteditable="true" role="textbox"></div>
+          </rich-textarea>
+        </input-container>
+      </chat-window>
+    `);
+
+    const restoreChrome = installChromeStub([
+      {
+        enabled: true,
+        initial: false,
+        title: '反思',
+        prompt: '請反思上述回答',
+      },
+    ]);
+
+    try {
+      withPatchedTimers(() => {
+        initGemini(createContentContext());
+      });
+      await flushAsyncWork();
+
+      expect(Boolean(document.getElementById('custom-gemini-followup-buttons'))).toBe(true);
+
+      const chatWindow = document.querySelector<HTMLElement>('chat-window');
+      const inputContainer = document.querySelector<HTMLElement>('input-container');
+      const nextTurn = document.createElement('div');
+      nextTurn.className = 'conversation-container';
+      nextTurn.innerHTML = '<user-query>第二題</user-query>';
+
+      withPatchedTimers(() => {
+        chatWindow?.insertBefore(nextTurn, inputContainer);
+      });
+      await flushAsyncWork();
+
+      expect(Boolean(document.getElementById('custom-gemini-followup-buttons'))).toBe(false);
     } finally {
       restoreChrome();
     }

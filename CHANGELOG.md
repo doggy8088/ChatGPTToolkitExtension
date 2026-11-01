@@ -1,5 +1,20 @@
 # Changelog
 
+- 0.48.2 (2026/11/02)
+
+  - Bug fixes
+    - 修正 Gemini 送出提示詞後，在模型回應文字尚未返回前，追問按鈕（`#custom-gemini-followup-buttons`）提早出現在畫面左下角的問題。
+    - 強化停止生成狀態與載入指示器的偵測邏輯（涵蓋 `.stop`／`.stop-button` 類別、`.stop-icon` 子元素、多組 `mat-icon`、工具提示屬性，以及 `aria-busy`、載入旋轉圖示與 `bard-avatar` 思考狀態），於生成期間隱藏追問按鈕。
+    - 確認最新回應區塊已具備實際助理回應內容（排除使用者提問、`thinking-process`／`model-thoughts` 思考過程、頭像與隱藏輔助文字），且其後沒有尚未完成的新一輪提問時，才插入追問按鈕。
+    - `MutationObserver` 同步監聽屬性變更（並忽略擴充套件自身的 `style` 與標題偏移屬性更新），確保按鈕在生成狀態切換時能即時更新。
+
+  - Chore
+    - 將擴充套件版本由 `0.48.1` 升級為 `0.48.2`，同步更新選項頁與提示連結產生器的版本號，以及內容腳本建置輸出。
+    - 新增 3 項 Gemini 追問按鈕顯隱時機回歸測試，並修正 HappyDOM `MutationObserverListener` 的 `WeakRef` 回呼遭提早垃圾回收的問題；型別檢查、254 項 Bun 測試、11 項 Node 測試與完整建置通過。
+
+  - Breaking changes
+    - None
+
 - 0.48.1 (2026/10/21)
 
   - Bug fixes

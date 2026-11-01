@@ -436,12 +436,31 @@
       return element.closest(GEMINI_COMPOSER_ROOT_SELECTOR) || element.parentElement;
     }
     function isSendButtonStopState(button) {
-      if (!button)
+      if (!button || button.hidden)
         return false;
-      const ariaLabel = (button.getAttribute("aria-label") || "").toLowerCase();
-      const icon = button.querySelector("mat-icon");
-      const iconName = (icon?.getAttribute("fonticon") || icon?.getAttribute("data-mat-icon-name") || icon?.textContent || "").toLowerCase();
-      return ariaLabel.includes("stop") || ariaLabel.includes("停止") || ariaLabel.includes("中止") || ariaLabel.includes("取消") || iconName.includes("stop") || iconName.includes("close") || iconName.includes("cancel");
+      if (button.classList.contains("stop") || button.classList.contains("stop-button")) {
+        return true;
+      }
+      if (button.querySelector('.stop-icon, [fonticon*="stop" i], [data-mat-icon-name*="stop" i]')) {
+        return true;
+      }
+      const labelText = [
+        button.getAttribute("aria-label"),
+        button.getAttribute("mattooltip"),
+        button.getAttribute("title"),
+        button.getAttribute("data-test-id"),
+        button.getAttribute("data-testid")
+      ].filter(Boolean).join(" ").toLowerCase();
+      const stopLabelTokens = ["stop", "停止", "中止", "取消", "중지", "キャンセル"];
+      if (stopLabelTokens.some((token) => labelText.includes(token))) {
+        return true;
+      }
+      const icons = Array.from(button.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon]"));
+      const stopIconTokens = ["stop", "close", "cancel"];
+      return icons.some((icon) => {
+        const iconName = (icon.getAttribute("fonticon") || icon.getAttribute("data-mat-icon-name") || icon.textContent || "").toLowerCase();
+        return stopIconTokens.some((token) => iconName.includes(token));
+      });
     }
     function isElementVisible(element) {
       if (!element)
@@ -586,6 +605,9 @@
       let mutationObserverTimer;
       const obs = new MutationObserver((mutations) => {
         const hasRelevantMutation = mutations.some((mutation) => {
+          if (mutation.type === "attributes" && (mutation.attributeName === "style" || mutation.attributeName === "data-chatgpttoolkit-gemini-heading-shift")) {
+            return false;
+          }
           const target = mutation.target;
           const element = target instanceof HTMLElement ? target : target.parentElement instanceof HTMLElement ? target.parentElement : null;
           if (!element)
@@ -825,6 +847,36 @@
           }
         });
       }
+      const IGNORED_RESPONSE_CONTENT_SELECTOR = [
+        "user-query",
+        ".user-query-container",
+        "thinking-process",
+        "model-thoughts",
+        ".thoughts-container",
+        '[data-test-id*="thought"]',
+        '[data-testid*="thought"]',
+        ".avatar-gutter",
+        "bard-avatar",
+        "lottie-animation",
+        "mat-progress-spinner",
+        "mat-spinner",
+        '[role="progressbar"]',
+        ".loading-indicator",
+        ".response-loading",
+        "mat-icon",
+        "[data-mat-icon-name]",
+        "[fonticon]",
+        "button",
+        "style",
+        "script",
+        "noscript",
+        "svg",
+        ".cdk-visually-hidden",
+        ".sr-only",
+        '[aria-hidden="true"]',
+        "#custom-gemini-initial-buttons",
+        "#custom-gemini-followup-buttons"
+      ].join(", ");
       function getAssistantResponseBlocks() {
         const modelResponses = Array.from(document.querySelectorAll("model-response"));
         if (modelResponses.length > 0)
@@ -834,17 +886,74 @@
           return responseContainers;
         return Array.from(document.querySelectorAll(".conversation-container"));
       }
+      function isGeneratingResponse(latestResponse) {
+        const sendButton = getSendButton();
+        if (sendButton && isSendButtonStopState(sendButton)) {
+          return true;
+        }
+        const composerButtons = Array.from(document.querySelectorAll("chat-window button, input-container button, input-area-v2 button, .input-area button, .send-button-container button, rich-textarea button, form button"));
+        if (composerButtons.some((button) => isSendButtonStopState(button))) {
+          return true;
+        }
+        if (!latestResponse)
+          return false;
+        const turnScope = latestResponse.closest(".conversation-container") || latestResponse;
+        if (turnScope.getAttribute("aria-busy") === "true" || turnScope.querySelector('[aria-busy="true"]')) {
+          return true;
+        }
+        return Boolean(turnScope.querySelector('mat-progress-spinner, mat-spinner, [role="progressbar"], .loading-indicator, .response-loading, bard-avatar[thinking="true"], bard-avatar.thinking, .avatar-spinner'));
+      }
+      function hasPendingUserTurnAfter(latestResponse) {
+        const conversationContainers = Array.from(document.querySelectorAll(".conversation-container"));
+        if (conversationContainers.length > 0) {
+          const lastContainer = conversationContainers[conversationContainers.length - 1];
+          if (lastContainer !== latestResponse && !lastContainer.contains(latestResponse) && !latestResponse.contains(lastContainer) && Boolean(latestResponse.compareDocumentPosition(lastContainer) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+            return true;
+          }
+        }
+        const userQueries = Array.from(document.querySelectorAll("user-query, .user-query-container"));
+        if (userQueries.length > 0) {
+          const lastUserQuery = userQueries[userQueries.length - 1];
+          if (!latestResponse.contains(lastUserQuery) && Boolean(latestResponse.compareDocumentPosition(lastUserQuery) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      function hasMeaningfulResponseContent(root) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let currentNode = walker.nextNode();
+        while (currentNode) {
+          if ((currentNode.nodeValue || "").trim().length > 0) {
+            const parent = currentNode.parentElement;
+            if (!parent || !parent.closest(IGNORED_RESPONSE_CONTENT_SELECTOR)) {
+              return true;
+            }
+          }
+          currentNode = walker.nextNode();
+        }
+        const mediaElements = Array.from(root.querySelectorAll("img, generated-image, canvas, video"));
+        return mediaElements.some((el) => !el.closest(IGNORED_RESPONSE_CONTENT_SELECTOR));
+      }
+      function hasAssistantResponseContent(block) {
+        const contentContainers = Array.from(block.querySelectorAll("message-content, .model-response-text, .markdown, .response-content")).filter((el) => !el.closest('user-query, .user-query-container, thinking-process, model-thoughts, .thoughts-container, [data-test-id*="thought"], [data-testid*="thought"]'));
+        if (contentContainers.length > 0) {
+          return contentContainers.some((container) => hasMeaningfulResponseContent(container));
+        }
+        if (block.matches(".conversation-container")) {
+          return false;
+        }
+        if (block.querySelector('response-container, .response-container, .presented-response-container, .response-container-content, bard-avatar, lottie-animation, thinking-process, model-thoughts, .thoughts-container, mat-progress-spinner, mat-spinner, [role="progressbar"], [aria-busy="true"], .loading-indicator, .response-loading')) {
+          return false;
+        }
+        return hasMeaningfulResponseContent(block);
+      }
       function rebuildFollowUpButtons() {
         const existing = document.getElementById("custom-gemini-followup-buttons");
         const zeroState = document.querySelector("modular-zero-state");
         if (zeroState) {
           existing?.remove();
           lastResponse = undefined;
-          return;
-        }
-        const sendButton = getSendButton();
-        if (sendButton && isSendButtonStopState(sendButton)) {
-          existing?.remove();
           return;
         }
         if (!Array.isArray(followUpManualSubmitText) || followUpManualSubmitText.length === 0) {
@@ -859,6 +968,11 @@
           return;
         }
         const latest = responseBlocks[responseBlocks.length - 1];
+        if (isGeneratingResponse(latest) || hasPendingUserTurnAfter(latest) || !hasAssistantResponseContent(latest)) {
+          existing?.remove();
+          lastResponse = undefined;
+          return;
+        }
         if (lastResponse && lastResponse !== latest) {
           existing?.remove();
         }
@@ -915,6 +1029,7 @@
       rebuildFollowUpButtons();
       obs.observe(document.body, {
         childList: true,
+        attributes: true,
         subtree: true
       });
     })();
@@ -2275,4 +2390,4 @@
   runContentScript();
 })();
 
-//# debugId=2EC145C6A614C60064756E2164756E21
+//# debugId=F900250CED5ECF4A64756E2164756E21
